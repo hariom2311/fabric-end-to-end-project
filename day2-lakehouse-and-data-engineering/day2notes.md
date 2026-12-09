@@ -618,6 +618,68 @@ spark.sql("SELECT * FROM bronze_lh.bronze_orders LIMIT 10")
 
 ## 8. PySpark Essentials for Fabric
 
+### Sample Data Setup
+
+Before running the examples below, create the `orders` and `customers` tables in your attached Lakehouse. Run this cell first:
+
+```python
+from pyspark.sql import functions as F
+from pyspark.sql.types import *
+
+# --- orders ---
+orders_data = [
+    (1001, 100, "2024-01-10", 250.75, "SHIPPED",   "North"),
+    (1002, 101, "2024-01-11",  89.00, "PENDING",   "South"),
+    (1003, 100, "2024-01-12",  15.00, "CANCELLED", "North"),
+    (1004, 102, "2024-01-13", 320.00, "SHIPPED",   "North"),
+    (1005, 103, "2024-01-14", 175.50, "PENDING",   "East"),
+]
+orders_schema = StructType([
+    StructField("order_id",    IntegerType(), True),
+    StructField("customer_id", IntegerType(), True),
+    StructField("order_date",  StringType(),  True),
+    StructField("amount",      DoubleType(),  True),
+    StructField("status",      StringType(),  True),
+    StructField("region",      StringType(),  True),
+])
+orders_df = spark.createDataFrame(orders_data, orders_schema) \
+    .withColumn("order_date", F.col("order_date").cast(DateType()))
+
+orders_df.write.format("delta").mode("overwrite") \
+    .option("overwriteSchema", "true").saveAsTable("orders")
+
+# --- customers ---
+customers_data = [
+    (100, "Alice",   "North", "alice@example.com"),
+    (101, "Bob",     "South", "bob@example.com"),
+    (102, "Charlie", "North", "charlie@example.com"),
+    (103, "Diana",   "East",  "diana@example.com"),
+]
+customers_schema = StructType([
+    StructField("customer_id", IntegerType(), True),
+    StructField("name",        StringType(),  True),
+    StructField("region",      StringType(),  True),
+    StructField("email",       StringType(),  True),
+])
+customers_df = spark.createDataFrame(customers_data, customers_schema)
+
+customers_df.write.format("delta").mode("overwrite") \
+    .option("overwriteSchema", "true").saveAsTable("customers")
+
+# --- silver_orders (cleaned copy — used in SQL Endpoint and best-practices examples) ---
+orders_df.write.format("delta").mode("overwrite") \
+    .option("overwriteSchema", "true").saveAsTable("silver_orders")
+
+# --- bronze_orders (raw copy with metadata columns — used in best-practices examples) ---
+orders_df \
+    .withColumn("_load_timestamp", F.current_timestamp()) \
+    .withColumn("_source_file", F.lit("Files/raw/orders/2024-01-15.csv")) \
+    .write.format("delta").mode("overwrite") \
+    .option("overwriteSchema", "true").saveAsTable("bronze_orders")
+
+print("Sample tables created: orders, customers, silver_orders, bronze_orders")
+```
+
 ### Reading Data
 
 ```python
@@ -787,8 +849,11 @@ Lakehouse (bronze_lh)
 3. A SQL Server Management Studio-like query editor opens
 4. Write T-SQL against your Delta tables
 
+> **Prerequisite:** The `orders` table must exist in the Lakehouse before you can query it here. Run the **Sample Data Setup** cell in Section 8 first (it calls `saveAsTable("orders")`), then switch to the SQL endpoint.
+
 ```sql
 -- Works in the Lakehouse SQL Endpoint (T-SQL)
+-- The 'orders' table was created by the Section 8 setup cell above
 SELECT
     order_date,
     COUNT(*) AS order_count,
@@ -858,19 +923,30 @@ Pipeline → Notebook Activity → Settings → Base parameters:
 
 ```python
 # Simple logging with print + timestamp
+# Prerequisite: run the Section 8 Sample Data Setup cell first — it creates bronze_orders and silver_orders
 from datetime import datetime
+from pyspark.sql import functions as F
 
 def log(msg):
     print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}")
 
 log("Starting Bronze → Silver transform")
-df = spark.table("bronze_lh.bronze_orders")
+
+# In a real pipeline you would read from a separate bronze_lh:
+#   df = spark.table("bronze_lh.bronze_orders")
+# For practice (single Lakehouse), use the table we created in the setup cell:
+df = spark.table("bronze_orders")
 log(f"Read {df.count()} rows from bronze_orders")
 
-# ... transformations ...
+# Apply a simple transformation
+silver_df = df \
+    .filter(F.col("order_id").isNotNull()) \
+    .filter(F.col("amount") > 0) \
+    .drop("_load_timestamp", "_source_file")
 
 log(f"Writing {silver_df.count()} rows to silver_orders")
-silver_df.write.format("delta").mode("overwrite").saveAsTable("silver_orders")
+silver_df.write.format("delta").mode("overwrite") \
+    .option("overwriteSchema", "true").saveAsTable("silver_orders")
 log("Done.")
 ```
 
@@ -880,6 +956,11 @@ Always add quality checks between Bronze → Silver and Silver → Gold:
 
 ```python
 # Quality check pattern
+# Prerequisite: run the Section 8 Sample Data Setup cell — it creates silver_orders
+from pyspark.sql import functions as F
+
+silver_df = spark.table("silver_orders")  # load the table we created in setup
+
 def check(description, condition, df):
     count = df.filter(~condition).count()
     status = "PASS" if count == 0 else f"FAIL ({count} bad rows)"
