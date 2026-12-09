@@ -16,6 +16,70 @@
 
 ---
 
+## Practice Setup — Run This First
+
+> **Before any code example in these notes:** open a Fabric Notebook, attach it to your Lakehouse, and run the cell below. It creates all four sample tables that every section references. You only need to run it once per session.
+
+```python
+from pyspark.sql import functions as F
+from pyspark.sql.types import *
+
+# --- orders ---
+orders_data = [
+    (1001, 100, "2024-01-10", 250.75, "SHIPPED",   "North"),
+    (1002, 101, "2024-01-11",  89.00, "PENDING",   "South"),
+    (1003, 100, "2024-01-12",  15.00, "CANCELLED", "North"),
+    (1004, 102, "2024-01-13", 320.00, "SHIPPED",   "North"),
+    (1005, 103, "2024-01-14", 175.50, "PENDING",   "East"),
+]
+orders_schema = StructType([
+    StructField("order_id",    IntegerType(), True),
+    StructField("customer_id", IntegerType(), True),
+    StructField("order_date",  StringType(),  True),
+    StructField("amount",      DoubleType(),  True),
+    StructField("status",      StringType(),  True),
+    StructField("region",      StringType(),  True),
+])
+orders_df = spark.createDataFrame(orders_data, orders_schema) \
+    .withColumn("order_date", F.col("order_date").cast(DateType()))
+
+orders_df.write.format("delta").mode("overwrite") \
+    .option("overwriteSchema", "true").saveAsTable("orders")
+
+# --- customers ---
+customers_data = [
+    (100, "Alice",   "North", "alice@example.com"),
+    (101, "Bob",     "South", "bob@example.com"),
+    (102, "Charlie", "North", "charlie@example.com"),
+    (103, "Diana",   "East",  "diana@example.com"),
+]
+customers_schema = StructType([
+    StructField("customer_id", IntegerType(), True),
+    StructField("name",        StringType(),  True),
+    StructField("region",      StringType(),  True),
+    StructField("email",       StringType(),  True),
+])
+customers_df = spark.createDataFrame(customers_data, customers_schema)
+
+customers_df.write.format("delta").mode("overwrite") \
+    .option("overwriteSchema", "true").saveAsTable("customers")
+
+# --- silver_orders (cleaned copy) ---
+orders_df.write.format("delta").mode("overwrite") \
+    .option("overwriteSchema", "true").saveAsTable("silver_orders")
+
+# --- bronze_orders (raw copy with metadata columns) ---
+orders_df \
+    .withColumn("_load_timestamp", F.current_timestamp()) \
+    .withColumn("_source_file", F.lit("Files/raw/orders/2024-01-15.csv")) \
+    .write.format("delta").mode("overwrite") \
+    .option("overwriteSchema", "true").saveAsTable("bronze_orders")
+
+print("Sample tables created: orders, customers, silver_orders, bronze_orders")
+```
+
+---
+
 ## 1. Recap: Where We Left Off
 
 ### Day 1 Summary (What We Know)
@@ -617,68 +681,6 @@ spark.sql("SELECT * FROM bronze_lh.bronze_orders LIMIT 10")
 ---
 
 ## 8. PySpark Essentials for Fabric
-
-### Sample Data Setup
-
-Before running the examples below, create the `orders` and `customers` tables in your attached Lakehouse. Run this cell first:
-
-```python
-from pyspark.sql import functions as F
-from pyspark.sql.types import *
-
-# --- orders ---
-orders_data = [
-    (1001, 100, "2024-01-10", 250.75, "SHIPPED",   "North"),
-    (1002, 101, "2024-01-11",  89.00, "PENDING",   "South"),
-    (1003, 100, "2024-01-12",  15.00, "CANCELLED", "North"),
-    (1004, 102, "2024-01-13", 320.00, "SHIPPED",   "North"),
-    (1005, 103, "2024-01-14", 175.50, "PENDING",   "East"),
-]
-orders_schema = StructType([
-    StructField("order_id",    IntegerType(), True),
-    StructField("customer_id", IntegerType(), True),
-    StructField("order_date",  StringType(),  True),
-    StructField("amount",      DoubleType(),  True),
-    StructField("status",      StringType(),  True),
-    StructField("region",      StringType(),  True),
-])
-orders_df = spark.createDataFrame(orders_data, orders_schema) \
-    .withColumn("order_date", F.col("order_date").cast(DateType()))
-
-orders_df.write.format("delta").mode("overwrite") \
-    .option("overwriteSchema", "true").saveAsTable("orders")
-
-# --- customers ---
-customers_data = [
-    (100, "Alice",   "North", "alice@example.com"),
-    (101, "Bob",     "South", "bob@example.com"),
-    (102, "Charlie", "North", "charlie@example.com"),
-    (103, "Diana",   "East",  "diana@example.com"),
-]
-customers_schema = StructType([
-    StructField("customer_id", IntegerType(), True),
-    StructField("name",        StringType(),  True),
-    StructField("region",      StringType(),  True),
-    StructField("email",       StringType(),  True),
-])
-customers_df = spark.createDataFrame(customers_data, customers_schema)
-
-customers_df.write.format("delta").mode("overwrite") \
-    .option("overwriteSchema", "true").saveAsTable("customers")
-
-# --- silver_orders (cleaned copy — used in SQL Endpoint and best-practices examples) ---
-orders_df.write.format("delta").mode("overwrite") \
-    .option("overwriteSchema", "true").saveAsTable("silver_orders")
-
-# --- bronze_orders (raw copy with metadata columns — used in best-practices examples) ---
-orders_df \
-    .withColumn("_load_timestamp", F.current_timestamp()) \
-    .withColumn("_source_file", F.lit("Files/raw/orders/2024-01-15.csv")) \
-    .write.format("delta").mode("overwrite") \
-    .option("overwriteSchema", "true").saveAsTable("bronze_orders")
-
-print("Sample tables created: orders, customers, silver_orders, bronze_orders")
-```
 
 ### Reading Data
 
