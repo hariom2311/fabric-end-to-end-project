@@ -15,6 +15,7 @@ This folder contains the core architecture documents for the Microsoft Fabric da
 | 05 | [Data Quality Rules](05_data_quality_rules.md) | Silver layer DQ rules: generic rules (DQ01–DQ14), table-specific rules, severities (reject / quarantine / warn), where checks run, additional rules not yet built |
 | 06 | [Git Repo Structure and Branching Policy](06_github_repo_structure.md) | Repository folder structure, workspace folders, branch model (dev-ds / main / feature / hotfix), branch protection, developer workflow, release process, CI/CD pipeline stages |
 | 07 | [Metadata and Control Tables](07_metadata_control_tables.md) | Control table catalogue (ctl_source_registry, ctl_batch, ctl_watermark, etc.), lineage columns, batch identifiers, stored procedures, how pipelines use the control tables |
+| 08 | [Access Management](08_access_management.md) | Workspace identity setup, granting Contributor role before pipeline-to-pipeline calls, cross-workspace access, role reference, common permission errors and fixes |
 
 ---
 
