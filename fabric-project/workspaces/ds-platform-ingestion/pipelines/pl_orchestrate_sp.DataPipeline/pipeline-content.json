@@ -1,0 +1,498 @@
+{
+  "properties": {
+    "activities": [
+      {
+        "name": "lkp_running_guard",
+        "description": "Counts SP batches of any layer (bronze, silver, gold) still RUNNING (started in the last 2 hours).",
+        "type": "Lookup",
+        "dependsOn": [],
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureOutput": false,
+          "secureInput": false
+        },
+        "typeProperties": {
+          "source": {
+            "type": "FabricSqlDatabaseSource",
+            "sqlReaderQuery": {
+              "value": "SELECT COUNT(*) AS running_batches\nFROM dbo.ctl_batch\nWHERE domain_code = 'sp' AND status = 'RUNNING'\n  AND start_ts > DATEADD(HOUR, -2, SYSUTCDATETIME())",
+              "type": "Expression"
+            },
+            "queryTimeout": "02:00:00",
+            "partitionOption": "None"
+          },
+          "firstRowOnly": true,
+          "datasetSettings": {
+            "annotations": [],
+            "connectionSettings": {
+              "name": "sqldb_plt",
+              "properties": {
+                "annotations": [],
+                "type": "FabricSqlDatabase",
+                "typeProperties": {
+                  "workspaceId": "@pipeline().libraryVariables.plt_data_workspace_id",
+                  "artifactId": "@pipeline().libraryVariables.sqldb_plt_id"
+                },
+                "externalReferences": {
+                  "connection": "@pipeline().libraryVariables.sqldb_plt_connection_id"
+                }
+              }
+            },
+            "type": "FabricSqlDatabaseTable",
+            "schema": [],
+            "typeProperties": {}
+          }
+        }
+      },
+      {
+        "name": "if_no_run_in_progress",
+        "description": "Runs bronze, silver and gold only if no earlier run is still in progress.",
+        "type": "IfCondition",
+        "dependsOn": [
+          {
+            "activity": "lkp_running_guard",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "typeProperties": {
+          "expression": {
+            "value": "@equals(activity('lkp_running_guard').output.firstRow.running_batches, 0)",
+            "type": "Expression"
+          },
+          "ifFalseActivities": [],
+          "ifTrueActivities": [
+            {
+              "name": "run_bronze",
+              "description": "Runs pl_brz_ingest_sp and waits for it.",
+              "type": "InvokePipeline",
+              "dependsOn": [],
+              "policy": {
+                "timeout": "0.01:00:00",
+                "retry": 2,
+                "retryIntervalInSeconds": 60,
+                "secureOutput": false,
+                "secureInput": false
+              },
+              "typeProperties": {
+                "waitOnCompletion": true,
+                "operationType": "InvokeFabricPipeline",
+                "pipelineId": {
+                  "value": "@pipeline().libraryVariables.brz_ingest_sp_pipeline_id",
+                  "type": "Expression"
+                },
+                "workspaceId": {
+                  "value": "@pipeline().libraryVariables.plt_data_workspace_id",
+                  "type": "Expression"
+                },
+                "parameters": {
+                  "correlation_id": {
+                    "value": "@pipeline().RunId",
+                    "type": "Expression"
+                  },
+                  "dry_run": {
+                    "value": "@pipeline().parameters.dry_run",
+                    "type": "Expression"
+                  }
+                }
+              },
+              "externalReferences": {
+                "connection": "@pipeline().libraryVariables.fabric_invoke_connection_id"
+              }
+            },
+            {
+              "name": "run_silver",
+              "description": "Runs pl_slv_transform_sp after bronze succeeds; same correlation_id.",
+              "type": "InvokePipeline",
+              "dependsOn": [
+                {
+                  "activity": "run_bronze",
+                  "dependencyConditions": [
+                    "Succeeded"
+                  ]
+                }
+              ],
+              "policy": {
+                "timeout": "0.04:00:00",
+                "retry": 2,
+                "retryIntervalInSeconds": 60,
+                "secureOutput": false,
+                "secureInput": false
+              },
+              "typeProperties": {
+                "waitOnCompletion": true,
+                "operationType": "InvokeFabricPipeline",
+                "pipelineId": {
+                  "value": "@pipeline().libraryVariables.slv_transform_sp_pipeline_id",
+                  "type": "Expression"
+                },
+                "workspaceId": {
+                  "value": "@pipeline().libraryVariables.sp_data_workspace_id",
+                  "type": "Expression"
+                },
+                "parameters": {
+                  "correlation_id": {
+                    "value": "@pipeline().RunId",
+                    "type": "Expression"
+                  },
+                  "dry_run": {
+                    "value": "@pipeline().parameters.dry_run",
+                    "type": "Expression"
+                  }
+                }
+              },
+              "externalReferences": {
+                "connection": "@pipeline().libraryVariables.fabric_invoke_connection_id"
+              }
+            },
+            {
+              "name": "run_gold",
+              "description": "Runs pl_gld_transform_sp after silver succeeds; same correlation_id.",
+              "type": "InvokePipeline",
+              "dependsOn": [
+                {
+                  "activity": "run_silver",
+                  "dependencyConditions": [
+                    "Succeeded"
+                  ]
+                }
+              ],
+              "policy": {
+                "timeout": "0.04:00:00",
+                "retry": 2,
+                "retryIntervalInSeconds": 60,
+                "secureOutput": false,
+                "secureInput": false
+              },
+              "typeProperties": {
+                "waitOnCompletion": true,
+                "operationType": "InvokeFabricPipeline",
+                "pipelineId": {
+                  "value": "@pipeline().libraryVariables.gld_transform_sp_pipeline_id",
+                  "type": "Expression"
+                },
+                "workspaceId": {
+                  "value": "@pipeline().libraryVariables.sp_data_workspace_id",
+                  "type": "Expression"
+                },
+                "parameters": {
+                  "correlation_id": {
+                    "value": "@pipeline().RunId",
+                    "type": "Expression"
+                  },
+                  "dry_run": {
+                    "value": "@pipeline().parameters.dry_run",
+                    "type": "Expression"
+                  }
+                }
+              },
+              "externalReferences": {
+                "connection": "@pipeline().libraryVariables.fabric_invoke_connection_id"
+              }
+            },
+            {
+              "name": "get_recon_rules",
+              "description": "Recon rules (per_run) of the domain: usp_ops_get_recon_rules.",
+              "type": "Lookup",
+              "dependsOn": [
+                {
+                  "activity": "run_gold",
+                  "dependencyConditions": [
+                    "Succeeded"
+                  ]
+                }
+              ],
+              "policy": {
+                "timeout": "0.00:30:00",
+                "retry": 0,
+                "retryIntervalInSeconds": 30,
+                "secureOutput": false,
+                "secureInput": false
+              },
+              "typeProperties": {
+                "source": {
+                  "type": "FabricSqlDatabaseSource",
+                  "sqlReaderStoredProcedureName": "[dbo].[usp_ops_get_recon_rules]",
+                  "storedProcedureParameters": {
+                    "domain_code": {
+                      "type": "String",
+                      "value": {
+                        "value": "sp",
+                        "type": "Expression"
+                      }
+                    },
+                    "mode": {
+                      "type": "String",
+                      "value": "per_run"
+                    },
+                    "correlation_id": {
+                      "type": "String",
+                      "value": {
+                        "value": "@pipeline().RunId",
+                        "type": "Expression"
+                      }
+                    }
+                  },
+                  "queryTimeout": "00:30:00",
+                  "partitionOption": "None"
+                },
+                "firstRowOnly": false,
+                "datasetSettings": {
+                  "annotations": [],
+                  "connectionSettings": {
+                    "name": "sqldb_plt",
+                    "properties": {
+                      "annotations": [],
+                      "type": "FabricSqlDatabase",
+                      "typeProperties": {
+                        "workspaceId": "@pipeline().libraryVariables.plt_data_workspace_id",
+                        "artifactId": "@pipeline().libraryVariables.sqldb_plt_id"
+                      },
+                      "externalReferences": {
+                        "connection": "@pipeline().libraryVariables.sqldb_plt_connection_id"
+                      }
+                    }
+                  },
+                  "type": "FabricSqlDatabaseTable",
+                  "schema": [],
+                  "typeProperties": {}
+                }
+              }
+            },
+            {
+              "name": "run_recon",
+              "description": "nb_ops_reconcile (per_run): compares the tables, returns one result per rule. Writes no data.",
+              "type": "TridentNotebook",
+              "dependsOn": [
+                {
+                  "activity": "get_recon_rules",
+                  "dependencyConditions": [
+                    "Succeeded"
+                  ]
+                }
+              ],
+              "policy": {
+                "timeout": "0.02:00:00",
+                "retry": 0,
+                "retryIntervalInSeconds": 30,
+                "secureOutput": false,
+                "secureInput": false
+              },
+              "typeProperties": {
+                "notebookId": {
+                  "value": "@pipeline().libraryVariables.nb_ops_reconcile_id",
+                  "type": "Expression"
+                },
+                "workspaceId": {
+                  "value": "@pipeline().libraryVariables.plt_data_workspace_id",
+                  "type": "Expression"
+                },
+                "parameters": {
+                  "mode": {
+                    "value": "per_run",
+                    "type": "string"
+                  },
+                  "domain_code": {
+                    "value": {
+                      "value": "sp",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "correlation_id": {
+                    "value": {
+                      "value": "@pipeline().RunId",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "rules": {
+                    "value": {
+                      "value": "@string(activity('get_recon_rules').output.value)",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "plt_workspace_id": {
+                    "value": {
+                      "value": "@pipeline().libraryVariables.plt_data_workspace_id",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "landing_lakehouse_id": {
+                    "value": {
+                      "value": "@pipeline().libraryVariables.landing_lakehouse_id",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "bronze_lakehouse_id": {
+                    "value": {
+                      "value": "@pipeline().libraryVariables.bronze_lakehouse_id",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "domain_workspace_id": {
+                    "value": {
+                      "value": "@pipeline().libraryVariables.sp_data_workspace_id",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "name": "log_recon",
+              "description": "Writes the results to ctl_recon_log and returns warn_count (alert hook: an If on warn_count > 0, to be added).",
+              "type": "Lookup",
+              "dependsOn": [
+                {
+                  "activity": "run_recon",
+                  "dependencyConditions": [
+                    "Succeeded"
+                  ]
+                }
+              ],
+              "policy": {
+                "timeout": "0.00:30:00",
+                "retry": 0,
+                "retryIntervalInSeconds": 30,
+                "secureOutput": false,
+                "secureInput": false
+              },
+              "typeProperties": {
+                "source": {
+                  "type": "FabricSqlDatabaseSource",
+                  "sqlReaderStoredProcedureName": "[dbo].[usp_ops_log_recon]",
+                  "storedProcedureParameters": {
+                    "recon_run_id": {
+                      "type": "String",
+                      "value": {
+                        "value": "@pipeline().RunId",
+                        "type": "Expression"
+                      }
+                    },
+                    "mode": {
+                      "type": "String",
+                      "value": "per_run"
+                    },
+                    "domain_code": {
+                      "type": "String",
+                      "value": {
+                        "value": "sp",
+                        "type": "Expression"
+                      }
+                    },
+                    "results": {
+                      "type": "String",
+                      "value": {
+                        "value": "@activity('run_recon').output.result.exitValue",
+                        "type": "Expression"
+                      }
+                    },
+                    "updated_by": {
+                      "type": "String",
+                      "value": "pl_orchestrate_sp"
+                    }
+                  },
+                  "queryTimeout": "00:30:00",
+                  "partitionOption": "None"
+                },
+                "firstRowOnly": true,
+                "datasetSettings": {
+                  "annotations": [],
+                  "connectionSettings": {
+                    "name": "sqldb_plt",
+                    "properties": {
+                      "annotations": [],
+                      "type": "FabricSqlDatabase",
+                      "typeProperties": {
+                        "workspaceId": "@pipeline().libraryVariables.plt_data_workspace_id",
+                        "artifactId": "@pipeline().libraryVariables.sqldb_plt_id"
+                      },
+                      "externalReferences": {
+                        "connection": "@pipeline().libraryVariables.sqldb_plt_connection_id"
+                      }
+                    }
+                  },
+                  "type": "FabricSqlDatabaseTable",
+                  "schema": [],
+                  "typeProperties": {}
+                }
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "parameters": {
+      "dry_run": {
+        "type": "bool",
+        "defaultValue": false
+      }
+    },
+    "libraryVariables": {
+      "plt_data_workspace_id": {
+        "type": "String",
+        "variableName": "plt_data_workspace_id",
+        "libraryName": "var_lib_plt"
+      },
+      "brz_ingest_sp_pipeline_id": {
+        "type": "String",
+        "variableName": "brz_ingest_sp_pipeline_id",
+        "libraryName": "var_lib_plt"
+      },
+      "sp_data_workspace_id": {
+        "type": "String",
+        "variableName": "sp_data_workspace_id",
+        "libraryName": "var_lib_plt"
+      },
+      "slv_transform_sp_pipeline_id": {
+        "type": "String",
+        "variableName": "slv_transform_sp_pipeline_id",
+        "libraryName": "var_lib_plt"
+      },
+      "gld_transform_sp_pipeline_id": {
+        "type": "String",
+        "variableName": "gld_transform_sp_pipeline_id",
+        "libraryName": "var_lib_plt"
+      },
+      "sqldb_plt_id": {
+        "type": "String",
+        "variableName": "sqldb_plt_id",
+        "libraryName": "var_lib_plt"
+      },
+      "sqldb_plt_connection_id": {
+        "type": "String",
+        "variableName": "sqldb_plt_connection_id",
+        "libraryName": "var_lib_plt"
+      },
+      "fabric_invoke_connection_id": {
+        "type": "String",
+        "variableName": "fabric_invoke_connection_id",
+        "libraryName": "var_lib_plt"
+      },
+      "landing_lakehouse_id": {
+        "type": "String",
+        "variableName": "landing_lakehouse_id",
+        "libraryName": "var_lib_plt"
+      },
+      "bronze_lakehouse_id": {
+        "type": "String",
+        "variableName": "bronze_lakehouse_id",
+        "libraryName": "var_lib_plt"
+      },
+      "nb_ops_reconcile_id": {
+        "type": "String",
+        "variableName": "nb_ops_reconcile_id",
+        "libraryName": "var_lib_plt"
+      }
+    }
+  }
+}

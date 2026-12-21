@@ -1,0 +1,571 @@
+{
+  "properties": {
+    "activities": [
+      {
+        "name": "lkp_ctl_tables",
+        "description": "Reads the active SP source tables from ctl_source_registry with their bronze watermark (from_ts).",
+        "type": "Lookup",
+        "dependsOn": [],
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureOutput": false,
+          "secureInput": false
+        },
+        "typeProperties": {
+          "source": {
+            "type": "FabricSqlDatabaseSource",
+            "sqlReaderQuery": "SELECT\n    r.source_system,\n    r.source_object,\n    r.target_bronze_table,\n    r.load_type,\n    ISNULL(r.change_tracking_column, '') AS change_tracking_column,\n    r.overlap_minutes,\n    r.load_group,\n    r.domain_code,\n    ISNULL(CONVERT(VARCHAR(19), w.watermark_value, 120), '') AS from_ts\nFROM dbo.ctl_source_registry r\nLEFT JOIN dbo.ctl_watermark w\n    ON w.domain_code = r.domain_code\n    AND w.object = r.source_object\n    AND w.layer = 'brz'\nWHERE r.is_active = 1\n    AND r.domain_code = 'sp'\nORDER BY\n    r.load_group,\n    r.source_object;",
+            "queryTimeout": "02:00:00",
+            "partitionOption": "None"
+          },
+          "firstRowOnly": false,
+          "datasetSettings": {
+            "annotations": [],
+            "connectionSettings": {
+              "name": "sqldb_plt",
+              "properties": {
+                "annotations": [],
+                "type": "FabricSqlDatabase",
+                "typeProperties": {
+                  "workspaceId": "@pipeline().libraryVariables.plt_data_workspace_id",
+                  "artifactId": "@pipeline().libraryVariables.sqldb_plt_id"
+                },
+                "externalReferences": {
+                  "connection": "@pipeline().libraryVariables.sqldb_plt_connection_id"
+                }
+              }
+            },
+            "type": "FabricSqlDatabaseTable",
+            "schema": [],
+            "typeProperties": {}
+          }
+        }
+      },
+      {
+        "name": "usp_open_batch",
+        "description": "Opens the bronze batch in ctl_batch (batch_id = this run ID).",
+        "type": "SqlServerStoredProcedure",
+        "dependsOn": [
+          {
+            "activity": "lkp_ctl_tables",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureOutput": false,
+          "secureInput": false
+        },
+        "typeProperties": {
+          "storedProcedureName": "[dbo].[usp_ops_open_batch]",
+          "storedProcedureParameters": {
+            "batch_id": {
+              "value": {
+                "value": "@pipeline().RunId",
+                "type": "Expression"
+              },
+              "type": "Guid"
+            },
+            "correlation_id": {
+              "value": {
+                "value": "@if(empty(pipeline().parameters.correlation_id), pipeline().RunId, pipeline().parameters.correlation_id)",
+                "type": "Expression"
+              },
+              "type": "Guid"
+            },
+            "pipeline_name": {
+              "value": "pl_brz_ingest_sp",
+              "type": "String"
+            },
+            "load_group": {
+              "value": "lg_brz_sp",
+              "type": "String"
+            },
+            "trigger_type": {
+              "value": {
+                "value": "@if(not(empty(pipeline().parameters.correlation_id)), 'ORCHESTRATED', if(equals(pipeline().TriggerType, 'Manual'), 'MANUAL', if(equals(pipeline().TriggerType, 'PipelineActivity'), 'ORCHESTRATED', 'SCHEDULE')))",
+                "type": "Expression"
+              },
+              "type": "String"
+            },
+            "start_ts": {
+              "value": {
+                "value": "@formatDateTime(pipeline().TriggerTime, 'yyyy-MM-dd HH:mm:ss')",
+                "type": "Expression"
+              },
+              "type": "DateTime"
+            },
+            "domain_code": {
+              "value": "sp",
+              "type": "String"
+            }
+          }
+        },
+        "connectionSettings": {
+          "name": "sqldb_plt",
+          "properties": {
+            "annotations": [],
+            "type": "FabricSqlDatabase",
+            "typeProperties": {
+              "workspaceId": "@pipeline().libraryVariables.plt_data_workspace_id",
+              "artifactId": "@pipeline().libraryVariables.sqldb_plt_id"
+            },
+            "externalReferences": {
+              "connection": "@pipeline().libraryVariables.sqldb_plt_connection_id"
+            }
+          }
+        }
+      },
+      {
+        "name": "fe_tables",
+        "description": "Ingests the source tables in parallel (up to 4).",
+        "type": "ForEach",
+        "dependsOn": [
+          {
+            "activity": "usp_open_batch",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "typeProperties": {
+          "items": {
+            "value": "@activity('lkp_ctl_tables').output.value",
+            "type": "Expression"
+          },
+          "isSequential": false,
+          "batchCount": 4,
+          "activities": [
+            {
+              "name": "brz_ingest",
+              "description": "Runs the bronze ingest notebook: reads the landing table in the watermark window and appends it to bronze.",
+              "type": "TridentNotebook",
+              "dependsOn": [],
+              "policy": {
+                "timeout": "0.12:00:00",
+                "retry": 1,
+                "retryIntervalInSeconds": 30,
+                "secureOutput": false,
+                "secureInput": false
+              },
+              "typeProperties": {
+                "notebookId": {
+                  "value": "@pipeline().libraryVariables.nb_brz_ingest_sp_id",
+                  "type": "Expression"
+                },
+                "workspaceId": {
+                  "value": "@pipeline().libraryVariables.plt_data_workspace_id",
+                  "type": "Expression"
+                },
+                "parameters": {
+                  "source_system": {
+                    "value": {
+                      "value": "@item().source_system",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "source_object": {
+                    "value": {
+                      "value": "@item().source_object",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "target_table": {
+                    "value": {
+                      "value": "@item().target_bronze_table",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "load_type": {
+                    "value": {
+                      "value": "@item().load_type",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "change_tracking_column": {
+                    "value": {
+                      "value": "@item().change_tracking_column",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "overlap_minutes": {
+                    "value": {
+                      "value": "@item().overlap_minutes",
+                      "type": "Expression"
+                    },
+                    "type": "int"
+                  },
+                  "from_ts": {
+                    "value": {
+                      "value": "@item().from_ts",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "batch_id": {
+                    "value": {
+                      "value": "@pipeline().RunId",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "correlation_id": {
+                    "value": {
+                      "value": "@if(empty(pipeline().parameters.correlation_id), pipeline().RunId, pipeline().parameters.correlation_id)",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "batch_start_ts": {
+                    "value": {
+                      "value": "@formatDateTime(pipeline().TriggerTime, 'yyyy-MM-dd HH:mm:ss')",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "dry_run": {
+                    "value": {
+                      "value": "@pipeline().parameters.dry_run",
+                      "type": "Expression"
+                    },
+                    "type": "bool"
+                  },
+                  "workspace_id": {
+                    "value": {
+                      "value": "@pipeline().libraryVariables.plt_data_workspace_id",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "landing_lakehouse_id": {
+                    "value": {
+                      "value": "@pipeline().libraryVariables.landing_lakehouse_id",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  },
+                  "bronze_lakehouse_id": {
+                    "value": {
+                      "value": "@pipeline().libraryVariables.bronze_lakehouse_id",
+                      "type": "Expression"
+                    },
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            {
+              "name": "usp_log_success",
+              "description": "Logs the table in ctl_run_log with row counts and read window, and moves its bronze watermark.",
+              "type": "SqlServerStoredProcedure",
+              "dependsOn": [
+                {
+                  "activity": "brz_ingest",
+                  "dependencyConditions": [
+                    "Succeeded"
+                  ]
+                }
+              ],
+              "policy": {
+                "timeout": "0.12:00:00",
+                "retry": 0,
+                "retryIntervalInSeconds": 30,
+                "secureOutput": false,
+                "secureInput": false
+              },
+              "typeProperties": {
+                "storedProcedureName": {
+                  "value": "[dbo].[usp_ops_log_run]",
+                  "type": "Expression"
+                },
+                "storedProcedureParameters": {
+                  "batch_id": {
+                    "value": {
+                      "value": "@pipeline().RunId",
+                      "type": "Expression"
+                    },
+                    "type": "Guid"
+                  },
+                  "domain_code": {
+                    "value": {
+                      "value": "@item().domain_code",
+                      "type": "Expression"
+                    },
+                    "type": "String"
+                  },
+                  "object": {
+                    "value": {
+                      "value": "@item().source_object",
+                      "type": "Expression"
+                    },
+                    "type": "String"
+                  },
+                  "status": {
+                    "value": "SUCCEEDED",
+                    "type": "String"
+                  },
+                  "rows_read": {
+                    "value": {
+                      "value": "@json(activity('brz_ingest').output.result.exitValue).rows_read",
+                      "type": "Expression"
+                    },
+                    "type": "Int64"
+                  },
+                  "rows_written": {
+                    "value": {
+                      "value": "@json(activity('brz_ingest').output.result.exitValue).rows_written",
+                      "type": "Expression"
+                    },
+                    "type": "Int64"
+                  },
+                  "watermark_from": {
+                    "value": {
+                      "value": "@coalesce(json(activity('brz_ingest').output.result.exitValue).watermark_from, '')",
+                      "type": "Expression"
+                    },
+                    "type": "String"
+                  },
+                  "watermark_to": {
+                    "value": {
+                      "value": "@coalesce(json(activity('brz_ingest').output.result.exitValue).watermark_to, '')",
+                      "type": "Expression"
+                    },
+                    "type": "String"
+                  },
+                  "move_watermark": {
+                    "value": {
+                      "value": "@not(pipeline().parameters.dry_run)",
+                      "type": "Expression"
+                    },
+                    "type": "Boolean"
+                  },
+                  "updated_by": {
+                    "value": "pl_brz_ingest_sp",
+                    "type": "String"
+                  }
+                }
+              },
+              "connectionSettings": {
+                "name": "sqldb_plt",
+                "properties": {
+                  "annotations": [],
+                  "type": "FabricSqlDatabase",
+                  "typeProperties": {
+                    "workspaceId": "@pipeline().libraryVariables.plt_data_workspace_id",
+                    "artifactId": "@pipeline().libraryVariables.sqldb_plt_id"
+                  },
+                  "externalReferences": {
+                    "connection": "@pipeline().libraryVariables.sqldb_plt_connection_id"
+                  }
+                }
+              }
+            },
+            {
+              "name": "usp_log_failure",
+              "description": "Logs the table as FAILED in ctl_run_log with the notebook error.",
+              "type": "SqlServerStoredProcedure",
+              "dependsOn": [
+                {
+                  "activity": "brz_ingest",
+                  "dependencyConditions": [
+                    "Failed"
+                  ]
+                }
+              ],
+              "policy": {
+                "timeout": "0.12:00:00",
+                "retry": 0,
+                "retryIntervalInSeconds": 30,
+                "secureOutput": false,
+                "secureInput": false
+              },
+              "typeProperties": {
+                "storedProcedureName": {
+                  "value": "[dbo].[usp_ops_log_run]",
+                  "type": "Expression"
+                },
+                "storedProcedureParameters": {
+                  "batch_id": {
+                    "value": {
+                      "value": "@pipeline().RunId",
+                      "type": "Expression"
+                    },
+                    "type": "Guid"
+                  },
+                  "domain_code": {
+                    "value": {
+                      "value": "@item().domain_code",
+                      "type": "Expression"
+                    },
+                    "type": "String"
+                  },
+                  "object": {
+                    "value": {
+                      "value": "@item().source_object",
+                      "type": "Expression"
+                    },
+                    "type": "String"
+                  },
+                  "status": {
+                    "value": "FAILED",
+                    "type": "String"
+                  },
+                  "rows_written": {
+                    "value": 0,
+                    "type": "Int64"
+                  },
+                  "watermark_from": {
+                    "value": {
+                      "value": "@item().from_ts",
+                      "type": "Expression"
+                    },
+                    "type": "String"
+                  },
+                  "error_detail": {
+                    "value": {
+                      "value": "@coalesce(activity('brz_ingest').error.message, 'notebook failed')",
+                      "type": "Expression"
+                    },
+                    "type": "String"
+                  },
+                  "updated_by": {
+                    "value": "pl_brz_ingest_sp",
+                    "type": "String"
+                  }
+                }
+              },
+              "connectionSettings": {
+                "name": "sqldb_plt",
+                "properties": {
+                  "annotations": [],
+                  "type": "FabricSqlDatabase",
+                  "typeProperties": {
+                    "workspaceId": "@pipeline().libraryVariables.plt_data_workspace_id",
+                    "artifactId": "@pipeline().libraryVariables.sqldb_plt_id"
+                  },
+                  "externalReferences": {
+                    "connection": "@pipeline().libraryVariables.sqldb_plt_connection_id"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "usp_close_batch",
+        "description": "Closes the batch in ctl_batch: COMMITTED if every target logged a run and none FAILED, else FAILED.",
+        "type": "SqlServerStoredProcedure",
+        "dependsOn": [
+          {
+            "activity": "fe_tables",
+            "dependencyConditions": [
+              "Completed"
+            ]
+          }
+        ],
+        "policy": {
+          "timeout": "0.12:00:00",
+          "retry": 0,
+          "retryIntervalInSeconds": 30,
+          "secureOutput": false,
+          "secureInput": false
+        },
+        "typeProperties": {
+          "storedProcedureName": "[dbo].[usp_ops_close_batch]",
+          "storedProcedureParameters": {
+            "batch_id": {
+              "value": {
+                "value": "@pipeline().RunId",
+                "type": "Expression"
+              },
+              "type": "Guid"
+            },
+            "expected_tables": {
+              "value": {
+                "value": "@activity('lkp_ctl_tables').output.count",
+                "type": "Expression"
+              },
+              "type": "Int32"
+            },
+            "updated_by": {
+              "value": "pl_brz_ingest_sp",
+              "type": "String"
+            }
+          }
+        },
+        "connectionSettings": {
+          "name": "sqldb_plt",
+          "properties": {
+            "annotations": [],
+            "type": "FabricSqlDatabase",
+            "typeProperties": {
+              "workspaceId": "@pipeline().libraryVariables.plt_data_workspace_id",
+              "artifactId": "@pipeline().libraryVariables.sqldb_plt_id"
+            },
+            "externalReferences": {
+              "connection": "@pipeline().libraryVariables.sqldb_plt_connection_id"
+            }
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "correlation_id": {
+        "type": "string"
+      },
+      "dry_run": {
+        "type": "bool",
+        "defaultValue": false
+      }
+    },
+    "libraryVariables": {
+      "plt_data_workspace_id": {
+        "type": "String",
+        "variableName": "plt_data_workspace_id",
+        "libraryName": "var_lib_plt"
+      },
+      "landing_lakehouse_id": {
+        "type": "String",
+        "variableName": "landing_lakehouse_id",
+        "libraryName": "var_lib_plt"
+      },
+      "bronze_lakehouse_id": {
+        "type": "String",
+        "variableName": "bronze_lakehouse_id",
+        "libraryName": "var_lib_plt"
+      },
+      "sqldb_plt_logical_id": {
+        "type": "String",
+        "variableName": "sqldb_plt_logical_id",
+        "libraryName": "var_lib_plt"
+      },
+      "sqldb_plt_connection_id": {
+        "type": "String",
+        "variableName": "sqldb_plt_connection_id",
+        "libraryName": "var_lib_plt"
+      },
+      "nb_brz_ingest_sp_id": {
+        "type": "String",
+        "variableName": "nb_brz_ingest_sp_id",
+        "libraryName": "var_lib_plt"
+      },
+      "sqldb_plt_id": {
+        "type": "String",
+        "variableName": "sqldb_plt_id",
+        "libraryName": "var_lib_plt"
+      }
+    }
+  }
+}
