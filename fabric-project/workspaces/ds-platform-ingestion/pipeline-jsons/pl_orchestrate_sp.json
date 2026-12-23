@@ -1,0 +1,311 @@
+{
+    "name": "pl_orchestrate_sp",
+    "objectId": "e5fed4df-84f1-4824-88f1-1365f82ffbbb",
+    "properties": {
+        "activities": [
+            {
+                "name": "lkp_running_guard",
+                "type": "Lookup",
+                "dependsOn": [],
+                "policy": {
+                    "timeout": "0.12:00:00",
+                    "retry": 0,
+                    "retryIntervalInSeconds": 30,
+                    "secureOutput": false,
+                    "secureInput": false
+                },
+                "typeProperties": {
+                    "source": {
+                        "type": "FabricSqlDatabaseSource",
+                        "sqlReaderQuery": "SELECT COUNT(*) AS running_batches\nFROM dbo.ctl_batch\nWHERE domain_code = 'sp' AND status = 'RUNNING'\n  AND start_ts > DATEADD(HOUR, -2, SYSUTCDATETIME())",
+                        "queryTimeout": "02:00:00",
+                        "partitionOption": "None"
+                    },
+                    "datasetSettings": {
+                        "annotations": [],
+                        "connectionSettings": {
+                            "name": "6271ff42_0a7b_4bf3_9dcc_d0f773a39a9d",
+                            "properties": {
+                                "annotations": [],
+                                "type": "FabricSqlDatabase",
+                                "typeProperties": {
+                                    "workspaceId": "@pipeline().libraryVariables.plt_workspace_id",
+                                    "artifactId": "@pipeline().libraryVariables.sqldb_id"
+                                },
+                                "externalReferences": {
+                                    "connection": "@pipeline().libraryVariables.plt_sqldb_conn_id"
+                                }
+                            }
+                        },
+                        "type": "FabricSqlDatabaseTable",
+                        "schema": []
+                    }
+                }
+            },
+            {
+                "name": "if_no_run_in_progress",
+                "type": "IfCondition",
+                "dependsOn": [
+                    {
+                        "activity": "lkp_running_guard",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    }
+                ],
+                "typeProperties": {
+                    "expression": {
+                        "value": "@equals(activity('lkp_running_guard').output.firstRow.running_batches, 0)",
+                        "type": "Expression"
+                    },
+                    "ifFalseActivities": [],
+                    "ifTrueActivities": [
+                        {
+                            "name": "run_bronze",
+                            "type": "InvokePipeline",
+                            "dependsOn": [],
+                            "policy": {
+                                "timeout": "0.12:00:00",
+                                "retry": 0,
+                                "retryIntervalInSeconds": 30,
+                                "secureOutput": false,
+                                "secureInput": false
+                            },
+                            "typeProperties": {
+                                "waitOnCompletion": true,
+                                "operationType": "InvokeFabricPipeline",
+                                "pipelineId": "f0c790cd-e10e-49b4-b535-46ebbe8d16a5",
+                                "workspaceId": "d5f50ab1-1901-498d-9f61-fc5f40babea6",
+                                "parameters": {
+                                    "correlation_id": {
+                                        "value": "@pipeline().RunId",
+                                        "type": "Expression"
+                                    },
+                                    "dry_run": {
+                                        "value": "@pipeline().parameters.dry_run",
+                                        "type": "Expression"
+                                    }
+                                }
+                            },
+                            "externalReferences": {
+                                "connection": "d561e600-9e00-49a4-bf81-de7ee0f49810"
+                            }
+                        },
+                        {
+                            "name": "run_silver",
+                            "type": "InvokePipeline",
+                            "state": "Inactive",
+                            "onInactiveMarkAs": "Succeeded",
+                            "dependsOn": [
+                                {
+                                    "activity": "run_bronze",
+                                    "dependencyConditions": [
+                                        "Succeeded"
+                                    ]
+                                }
+                            ],
+                            "policy": {
+                                "timeout": "0.12:00:00",
+                                "retry": 0,
+                                "retryIntervalInSeconds": 30,
+                                "secureOutput": false,
+                                "secureInput": false
+                            },
+                            "typeProperties": {
+                                "waitOnCompletion": true,
+                                "operationType": "InvokeFabricPipeline",
+                                "pipelineId": "76e9e696-dbd5-4ca4-8b50-f14fa047c519",
+                                "workspaceId": "c02bc4c7-a67c-435a-87fc-54ff991b45ee"
+                            },
+                            "externalReferences": {
+                                "connection": "d561e600-9e00-49a4-bf81-de7ee0f49810"
+                            }
+                        },
+                        {
+                            "name": "run_gold",
+                            "type": "InvokePipeline",
+                            "state": "Inactive",
+                            "onInactiveMarkAs": "Succeeded",
+                            "dependsOn": [
+                                {
+                                    "activity": "run_silver",
+                                    "dependencyConditions": [
+                                        "Succeeded"
+                                    ]
+                                }
+                            ],
+                            "policy": {
+                                "timeout": "0.12:00:00",
+                                "retry": 0,
+                                "retryIntervalInSeconds": 30,
+                                "secureOutput": false,
+                                "secureInput": false
+                            },
+                            "typeProperties": {
+                                "waitOnCompletion": true,
+                                "operationType": "InvokeFabricPipeline",
+                                "pipelineId": "f60d73d2-90d0-4e50-ae3b-d843c29f34c5",
+                                "workspaceId": "c02bc4c7-a67c-435a-87fc-54ff991b45ee"
+                            },
+                            "externalReferences": {
+                                "connection": "d561e600-9e00-49a4-bf81-de7ee0f49810"
+                            }
+                        },
+                        {
+                            "name": "get_recon_rule",
+                            "type": "Lookup",
+                            "state": "Inactive",
+                            "onInactiveMarkAs": "Succeeded",
+                            "dependsOn": [
+                                {
+                                    "activity": "run_gold",
+                                    "dependencyConditions": [
+                                        "Succeeded"
+                                    ]
+                                }
+                            ],
+                            "policy": {
+                                "timeout": "0.12:00:00",
+                                "retry": 0,
+                                "retryIntervalInSeconds": 30,
+                                "secureOutput": false,
+                                "secureInput": false
+                            },
+                            "typeProperties": {
+                                "source": {
+                                    "type": "FabricSqlDatabaseSource",
+                                    "queryTimeout": "02:00:00",
+                                    "partitionOption": "None"
+                                },
+                                "datasetSettings": {
+                                    "annotations": [],
+                                    "connectionSettings": {
+                                        "name": "sqldb_plt",
+                                        "properties": {
+                                            "annotations": [],
+                                            "type": "FabricSqlDatabase",
+                                            "typeProperties": {
+                                                "workspaceId": "d5f50ab1-1901-498d-9f61-fc5f40babea6",
+                                                "artifactId": "3cee8bbf-cb57-43f1-a0d0-0bc9cab438c6"
+                                            },
+                                            "externalReferences": {
+                                                "connection": "d256ebe6-1782-4707-9477-f5d39b048779"
+                                            }
+                                        }
+                                    },
+                                    "type": "FabricSqlDatabaseTable",
+                                    "schema": [],
+                                    "typeProperties": {
+                                        "schema": "dbo",
+                                        "table": "ctl_recon_rule"
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "name": "run_recon",
+                            "type": "TridentNotebook",
+                            "state": "Inactive",
+                            "onInactiveMarkAs": "Succeeded",
+                            "dependsOn": [
+                                {
+                                    "activity": "get_recon_rule",
+                                    "dependencyConditions": [
+                                        "Succeeded"
+                                    ]
+                                }
+                            ],
+                            "policy": {
+                                "timeout": "0.12:00:00",
+                                "retry": 0,
+                                "retryIntervalInSeconds": 30,
+                                "secureOutput": false,
+                                "secureInput": false
+                            },
+                            "typeProperties": {
+                                "notebookId": "66883114-51df-4092-9ab8-539126ca31ee",
+                                "workspaceId": "d5f50ab1-1901-498d-9f61-fc5f40babea6"
+                            }
+                        },
+                        {
+                            "name": "log_recon",
+                            "type": "Lookup",
+                            "state": "Inactive",
+                            "onInactiveMarkAs": "Succeeded",
+                            "dependsOn": [
+                                {
+                                    "activity": "run_recon",
+                                    "dependencyConditions": [
+                                        "Succeeded"
+                                    ]
+                                }
+                            ],
+                            "policy": {
+                                "timeout": "0.12:00:00",
+                                "retry": 0,
+                                "retryIntervalInSeconds": 30,
+                                "secureOutput": false,
+                                "secureInput": false
+                            },
+                            "typeProperties": {
+                                "source": {
+                                    "type": "FabricSqlDatabaseSource",
+                                    "queryTimeout": "02:00:00",
+                                    "partitionOption": "None"
+                                },
+                                "datasetSettings": {
+                                    "annotations": [],
+                                    "connectionSettings": {
+                                        "name": "sqldb_plt",
+                                        "properties": {
+                                            "annotations": [],
+                                            "type": "FabricSqlDatabase",
+                                            "typeProperties": {
+                                                "workspaceId": "d5f50ab1-1901-498d-9f61-fc5f40babea6",
+                                                "artifactId": "3cee8bbf-cb57-43f1-a0d0-0bc9cab438c6"
+                                            },
+                                            "externalReferences": {
+                                                "connection": "d256ebe6-1782-4707-9477-f5d39b048779"
+                                            }
+                                        }
+                                    },
+                                    "type": "FabricSqlDatabaseTable",
+                                    "schema": [],
+                                    "typeProperties": {
+                                        "schema": "dbo",
+                                        "table": "ctl_recon_log"
+                                    }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ],
+        "parameters": {
+            "dry_run": {
+                "type": "bool",
+                "defaultValue": true
+            }
+        },
+        "libraryVariables": {
+            "plt_sqldb_conn_id": {
+                "type": "String",
+                "variableName": "plt_sqldb_conn_id",
+                "libraryName": "plt_var"
+            },
+            "plt_workspace_id": {
+                "type": "String",
+                "variableName": "plt_workspace_id",
+                "libraryName": "plt_var"
+            },
+            "sqldb_id": {
+                "type": "String",
+                "variableName": "sqldb_id",
+                "libraryName": "plt_var"
+            }
+        },
+        "lastModifiedByObjectId": "2a2dc16d-b6c4-4b49-b8cd-290232319f09",
+        "lastPublishTime": "2026-12-22T15:44:13Z"
+    }
+}
